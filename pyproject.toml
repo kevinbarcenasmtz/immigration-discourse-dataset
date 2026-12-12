@@ -4,20 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "immigration-discourse-dataset"
-version = "0.1.0"
-description = "Immigration discourse dataset - access library for news articles"
+version = "0.2.0"
+description = "Loads the immigration news corpus from Cloudflare R2"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 authors = [
     {name = "Kevin Barcenas-Martinez"},
     {name = "Nitin Sudarsanam"}
 ]
 dependencies = [
     "pandas>=2.0.0",
-    "numpy>=1.24.0",
-    "boto3>=1.28.0",
-    "s3fs>=2024.10.0",
-    "fsspec>=2024.10.0",
+    "duckdb>=1.1.0",
 ]
 
 [project.optional-dependencies]

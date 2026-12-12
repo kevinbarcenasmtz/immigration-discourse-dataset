@@ -2,7 +2,33 @@
 
 All notable changes to the immigration-discourse-dataset will be documented here.
 
-## [Unreleased]
+## [0.2.0] - Unreleased
+
+The corpus moved from AWS S3 to Cloudflare R2 and was rebuilt. The rebuilt corpus
+has 642,130 validated articles in Parquet. The old corpus contained about 210k
+block pages saved as articles.
+
+### Changed
+- `load_data()` reads the rebuilt corpus from R2 with DuckDB. It takes filters
+  (`sources`, `years`, `selected_by`, `columns`, `limit`) instead of file indices.
+- New schema. `header` is now `description`, `authors` is now `author` (a string),
+  and `publish_date` is replaced by `gdelt_date` (GDELT's crawl time, always set)
+  and `page_pub_ts` (GDELT's publish time, about half missing).
+- `filter_by_date()` and `get_stats()` use `gdelt_date` by default.
+- Credentials are a personal read-only R2 token: `R2_ACCOUNT_ID`,
+  `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`.
+- Dependencies: `duckdb` replaces `boto3`, `s3fs`, `fsspec` and `numpy`.
+
+### Added
+- `connect()` and `query(sql)` for SQL against the `articles` view.
+- `load_v1()` loads the old corpus, archived in R2 under `v1/`, to reproduce
+  results from the *SEM 2026 paper.
+- `setup_r2.sh` sets the credentials for one terminal session.
+
+### Removed
+- `clear_cache()`, `setup_aws.sh` and `examples/aws_config.py`.
+
+## Earlier unreleased changes
 
 ### Added
 - `dataset_analysis.ipynb`: corpus-wide analysis notebook (summary stats, term-usage analysis, source diversity, text-quality checks, data-statement generation) with local parquet caching.
