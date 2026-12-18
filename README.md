@@ -50,18 +50,18 @@ takes several GB of memory and downloads all of the article text.
 
 ## Columns
 
-| Column | Meaning |
-|---|---|
-| `url`, `source`, `outlet_group` | Article URL, outlet domain, and group: `us`, `wire` or `non_us` |
-| `gdelt_date` | When GDELT crawled the article. Always set. The scraper aimed at this time |
-| `page_pub_ts` | GDELT's publish time. Missing for about half of the articles |
-| `selected_by` | `core` (GDELT immigration theme) or `keyword` (headline keyword plus a US location) |
-| `page_kind` | `article`, or `rolling` for live blogs |
-| `fetch_method`, `snapshot_ts` | `wayback` or `live`, and the Internet Archive snapshot time |
-| `title`, `author`, `description`, `text`, `text_chars` | Extracted article |
-| `extracted_date` | Date found on the page by the text extractor |
-| `gdelt_page_title`, `title_similarity` | GDELT's title (late 2019 on) and how closely the extracted title matches |
-| `html` | Slimmed page HTML. Not loaded unless you ask for it in `columns` |
+| Column                                                 | Meaning                                                                             |
+|--------------------------------------------------------|-------------------------------------------------------------------------------------|
+| `url`, `source`, `outlet_group`                        | Article URL, outlet domain, and group: `us`, `wire` or `non_us`                     |
+| `gdelt_date`                                           | When GDELT crawled the article. Always set. The scraper aimed at this time          |
+| `page_pub_ts`                                          | GDELT's publish time. Missing for about half of the articles                        |
+| `selected_by`                                          | `core` (GDELT immigration theme) or `keyword` (headline keyword plus a US location) |
+| `page_kind`                                            | `article`, or `rolling` for live blogs                                              |
+| `fetch_method`, `snapshot_ts`                          | `wayback` or `live`, and the Internet Archive snapshot time                         |
+| `title`, `author`, `description`, `text`, `text_chars` | Extracted article                                                                   |
+| `extracted_date`                                       | Date found on the page by the text extractor                                        |
+| `gdelt_page_title`, `title_similarity`                 | GDELT's title (late 2019 on) and how closely the extracted title matches            |
+| `html`                                                 | Slimmed page HTML. Not loaded unless you ask for it in `columns`                    |
 
 The scraper README describes every column and how articles were selected.
 
@@ -102,21 +102,3 @@ Bucket `immigration-discourse-corpus`:
 - `scrape/snapshots/scrape-20261123T0307Z.sqlite.gz`: every queued URL with its
   status and failure reason, for coverage reporting
 - `v1/articles_000.jsonl` to `v1/articles_099.jsonl`: the old corpus
-
-## For the maintainer
-
-**Give someone access.** In the Cloudflare dashboard, open R2, then Manage API
-tokens, and create a token with the "Object Read only" permission for the
-`immigration-discourse-corpus` bucket only. Name it after the person. Send them
-the account ID, access key ID and secret access key over a private channel. To
-remove their access, delete their token.
-
-**Archive the old corpus before closing AWS.** With rclone remotes `s3` (AWS) and
-`r2` (R2) configured:
-
-```bash
-rclone copy s3:immigration-discourse-dataset/data r2:immigration-discourse-corpus/v1 -P
-rclone check s3:immigration-discourse-dataset/data r2:immigration-discourse-corpus/v1 --one-way
-```
-
-Retire AWS only after `rclone check` reports 0 differences.

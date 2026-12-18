@@ -16,7 +16,7 @@ To update later, run the same `pip install` with `--upgrade`.
 
 ## 2. Get your R2 token
 
-Ask Kevin for a read-only R2 token. Each person gets their own. You will receive
+Ask the owner of this project for a read-only R2 token. Each person gets their own. You will receive
 an account ID, an access key ID and a secret access key.
 
 ## 3. Set your credentials
@@ -82,4 +82,4 @@ See the [README](../README.md) for the columns and all functions.
 
 ## Getting help
 
-Ask Kevin, or open an issue on GitHub.
+Open an issue on GitHub.

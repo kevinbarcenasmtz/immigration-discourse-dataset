@@ -51,6 +51,8 @@ def connect() -> duckdb.DuckDBPyConnection:
         )
     account, key_id, secret = (os.environ[n].replace("'", "''") for n in names)
     con = duckdb.connect()
+    # Dates and years in UTC, the same on every machine (gdelt_date is a TIMESTAMPTZ).
+    con.execute("SET TimeZone = 'UTC'")
     con.execute(
         f"CREATE SECRET r2 (TYPE r2, KEY_ID '{key_id}', SECRET '{secret}', "
         f"ACCOUNT_ID '{account}')"
