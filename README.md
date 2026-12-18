@@ -1,122 +1,104 @@
-# Immigration Discourse Dataset
+# Immigration discourse dataset
 
-Repository for code related to querying the immigration dataset from an AWS S3 bucket. The news-scraper is a separate repo that did all the scraping for the dataset. Data is hosted on AWS S3 for easy programmatic access with built-in caching.
+Python library for loading the immigration news corpus from Cloudflare R2. The
+corpus has 642,130 articles from 29 outlet domains that GDELT crawled from 2016
+to 2025. The articles were scraped by
+[immigration-news-scraper](https://github.com/kevinbarcenasmtz/immigration-news-scraper).
 
-## One-Time Setup
+New to the project? Start with the [team guide](docs/team_guide.md).
+
+## Setup
+
+```bash
+pip install git+https://github.com/kevinbarcenasmtz/immigration-discourse-dataset.git
+```
+
+Each person needs their own read-only R2 token. Ask Kevin for one. You get three
+values, which go in environment variables:
 
 ```powershell
-git clone https://github.com/kevinbarcenasmtz/immigration-discourse-dataset.git
-cd immigration-discourse-dataset
-
-# Create and activate virtual environment (Windows/PowerShell)
-C:\Users\Kevin\anaconda3\python.exe -m venv venv
-.\venv\Scripts\Activate.ps1
-
-# Install dependencies and the library
-pip install -r requirements.txt
-pip install -e .
+# PowerShell
+$env:R2_ACCOUNT_ID        = "..."
+$env:R2_ACCESS_KEY_ID     = "..."
+$env:R2_SECRET_ACCESS_KEY = "..."
 ```
 
-> **Linux/Mac:** `python3 -m venv venv && source venv/bin/activate`
-
-## Each Session
-
-```powershell
-# 1. Activate venv
-.\venv\Scripts\Activate.ps1
-
-# 2. Set AWS credentials (session-only — cleared when terminal closes)
-$env:AWS_ACCESS_KEY_ID     = "your-key-id"
-$env:AWS_SECRET_ACCESS_KEY = "your-secret-key"
-$env:AWS_DEFAULT_REGION    = "us-east-1"
-
-# 3. Launch Jupyter (always launch from the activated venv)
-jupyter notebook
+```bash
+# bash/zsh; prompts for the values and keeps them for this terminal session
+source setup_r2.sh
 ```
 
-The default `python3` kernel in Jupyter will use your venv's Python. No kernel switching needed as long as Jupyter is launched from the activated venv.
+Never commit these values or paste them into a notebook you share.
 
-## Quick Start
+## Quick start
 
 ```python
-from immigration_corpus import load_data, search_term, get_term_counts
+from immigration_corpus import load_data, query, search_term, get_term_counts
 
-# Load first 3 files (~19K articles, cached automatically)
-df = load_data(files=[0, 1, 2])
+# Counts are computed in R2, without downloading article text.
+query("SELECT source, year(gdelt_date) AS year, count(*) AS n FROM articles GROUP BY ALL")
 
-# Search for articles
-results = search_term(df, 'illegal alien')
-print(f"Found {len(results):,} articles")
+# Fox News and CNN articles from 2018.
+df = load_data(sources=["foxnews.com", "cnn.com"], years=[2018])
 
-# Compare term usage
-counts = get_term_counts(df, ['illegal alien', 'undocumented immigrant'])
-for term, stats in counts.items():
-    print(f"{term}: {stats['count']:,} ({stats['percentage']:.2f}%)")
+search_term(df, "illegal alien")
+get_term_counts(df, ["illegal alien", "undocumented immigrant"])
 ```
 
-See `examples/jupyter_template.ipynb` for a full walkthrough notebook.
+Filter in `load_data()` or `query()` before loading. Loading the whole corpus
+takes several GB of memory and downloads all of the article text.
 
-## Dataset Schema
+## Columns
 
-Each article contains:
+| Column                                                 | Meaning                                                                             |
+|--------------------------------------------------------|-------------------------------------------------------------------------------------|
+| `url`, `source`, `outlet_group`                        | Article URL, outlet domain, and group: `us`, `wire` or `non_us`                     |
+| `gdelt_date`                                           | When GDELT crawled the article. Always set. The scraper aimed at this time          |
+| `page_pub_ts`                                          | GDELT's publish time. Missing for about half of the articles                        |
+| `selected_by`                                          | `core` (GDELT immigration theme) or `keyword` (headline keyword plus a US location) |
+| `page_kind`                                            | `article`, or `rolling` for live blogs                                              |
+| `fetch_method`, `snapshot_ts`                          | `wayback` or `live`, and the Internet Archive snapshot time                         |
+| `title`, `author`, `description`, `text`, `text_chars` | Extracted article                                                                   |
+| `extracted_date`                                       | Date found on the page by the text extractor                                        |
+| `gdelt_page_title`, `title_similarity`                 | GDELT's title (late 2019 on) and how closely the extracted title matches            |
+| `html`                                                 | Slimmed page HTML. Not loaded unless you ask for it in `columns`                    |
 
-| Field          | Type | Description                                         |
-| -------------- | ---- | --------------------------------------------------- |
-| `source`       | str  | News outlet domain (e.g., "cnn.com")                |
-| `url`          | str  | Article URL                                         |
-| `title`        | str  | Article headline                                    |
-| `header`       | str  | Article subtitle/description                        |
-| `text`         | str  | Full article text                                   |
-| `authors`      | list | List of author names                                |
-| `publish_date` | str  | ISO format date (e.g., "2023-05-04T09:12:04+00:00") |
+The scraper README describes every column and how articles were selected.
 
-## S3 Storage
+## Functions
 
-- **Bucket**: `s3://immigration-discourse-dataset/data/`
-- **Files**: `articles_000.jsonl` through `articles_099.jsonl` (~2.8GB total)
-- **Region**: `us-east-1`
+- `load_data(sources=None, years=None, selected_by=None, columns=None, limit=None)`: loads
+  matching articles as a DataFrame. `years` filters on `gdelt_date`.
+- `query(sql, params=None)`: runs SQL against the `articles` view and returns a DataFrame.
+- `load_sample(n=1000, seed=42)`: about n random articles, for quick tests.
+- `search_term(df, term, case_sensitive=False)`: rows whose text matches a regular expression.
+- `get_term_counts(df, terms)`: `{term: {"count", "percentage"}}` for plain-text terms.
+- `filter_by_source(df, sources)`, `filter_by_date(df, start_date, end_date, column="gdelt_date")`
+- `get_stats(df, date_column="gdelt_date")`: article count, outlets, date range, top outlets, mean length.
+- `export_to_json(df, filename, format="jsonl")`
+- `load_v1(files=None)`: the old corpus, see below.
+- `connect()`: the DuckDB connection, for anything else.
 
-## API Reference
+## Old corpus (v1)
 
-### `load_data(files=None, use_cache=True, force_reload=False)`
-Load articles from S3. `files` is a list of indices 0–99. Default loads all 100 files (warning: ~2.8GB in memory).
+The *SEM 2026 paper used an earlier corpus: 623,549 rows in 100 JSON lines files,
+with the columns `source`, `url`, `title`, `header`, `text`, `authors` and
+`publish_date`. About 210k of those rows are block pages ("Just a moment...",
+"403 Forbidden") saved as articles. It is archived in R2 under `v1/` only to
+reproduce the paper's numbers:
 
 ```python
-df = load_data(files=[0, 1, 2])          # ~19K articles
-df = load_data(files=range(10))          # first 10 files
-df = load_data(files=[0], force_reload=True)  # skip cache
+from immigration_corpus import load_v1
+old = load_v1(files=[0, 1, 2])
 ```
 
-### `load_sample(n=1000, random_state=42)`
-Load a random sample from the first file — use this for development/testing.
+Use the rebuilt corpus for new work.
 
-### `search_term(df, term, case_sensitive=False)`
-Filter to articles containing a term (supports regex).
+## R2 layout
 
-### `get_term_counts(df, terms)`
-Count occurrences of multiple terms. Returns `{term: {'count': int, 'percentage': float}}`.
+Bucket `immigration-discourse-corpus`:
 
-### `filter_by_date(df, start_date, end_date)`
-Filter by `publish_date`. Dates in ISO format (`'2023-01-01'`).
-
-### `filter_by_source(df, sources)`
-Filter by news source domain list (e.g., `['foxnews.com', 'cnn.com']`).
-
-### `get_stats(df)`
-Returns total articles, unique sources, date range, top 10 sources, avg text length.
-
-### `export_to_json(df, filename, format='jsonl')`
-Export a filtered DataFrame to `.jsonl` or `.json`.
-
-### `clear_cache()`
-Clear the in-memory file cache to free memory.
-
-## AWS Credentials
-
-Credentials are session-only (cleared when terminal closes). Get your Access Key ID and Secret Access Key from the team lead.
-
-For a persistent setup use `aws configure` (requires `pip install awscli`) — credentials are then stored in `~/.aws/credentials` and no environment variables are needed each session.
-
-## Related Repositories
-
-The scraping code is in a separate repository: [news-scraper]
+- `scrape/articles/part-NNNNNN.parquet`: the corpus, 1,337 files
+- `scrape/snapshots/scrape-20261123T0307Z.sqlite.gz`: every queued URL with its
+  status and failure reason, for coverage reporting
+- `v1/articles_000.jsonl` to `v1/articles_099.jsonl`: the old corpus

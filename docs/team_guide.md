@@ -1,208 +1,85 @@
-# Team Onboarding Guide
+# Team guide
 
-Quick guide for team members to start using the immigration corpus dataset.
+How to start working with the immigration news corpus.
 
-## Setup (5 minutes)
+## 1. Install
 
-### 1. Install the library
-
-In your own research project:
+In your own project folder:
 
 ```bash
-# Create your project directory
-cd ~/Projects
-mkdir my-immigration-research
-cd my-immigration-research
-
-# Create virtual environment
 python3 -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install the immigration-corpus library from GitHub
+source venv/bin/activate          # Windows: venv\Scripts\Activate.ps1
 pip install git+https://github.com/kevinbarcenasmtz/immigration-discourse-dataset.git
 ```
 
-### 2. Set AWS credentials
+To update later, run the same `pip install` with `--upgrade`.
 
-Get credentials, then configure AWS (one-time setup):
+## 2. Get your R2 token
 
-**Option A: AWS CLI (Recommended)**
+Ask the owner of this project for a read-only R2 token. Each person gets their own. You will receive
+an account ID, an access key ID and a secret access key.
+
+## 3. Set your credentials
+
+Set them in the terminal before starting Python or Jupyter. They last until you
+close the terminal.
+
+```powershell
+# PowerShell
+$env:R2_ACCOUNT_ID        = "..."
+$env:R2_ACCESS_KEY_ID     = "..."
+$env:R2_SECRET_ACCESS_KEY = "..."
+jupyter notebook
+```
 
 ```bash
-# Install AWS CLI if needed
-pip install awscli
-
-# Configure (stores credentials securely in ~/.aws/)
-aws configure
-
-# When prompted, enter:
-# AWS Access Key ID: <paste from Kevin>
-# AWS Secret Access Key: <paste from Kevin>
-# Default region: us-east-1
-# Default output format: json
+# bash/zsh, from a clone of this repo
+source setup_r2.sh
+jupyter notebook
 ```
 
-**Option B: Manual credentials file**
+Or enter them inside a notebook, without saving them in it:
 
-```bash
-# Create AWS credentials file
-mkdir -p ~/.aws
-cat > ~/.aws/credentials << EOF
-[default]
-aws_access_key_id = YOUR_ACCESS_KEY_HERE
-aws_secret_access_key = YOUR_SECRET_KEY_HERE
-EOF
-
-chmod 600 ~/.aws/credentials
-```
-
-**Option C: Environment variables (session-based)**
-
-```bash
-export AWS_ACCESS_KEY_ID="your-access-key-here"
-export AWS_SECRET_ACCESS_KEY="your-secret-key-here"
-export AWS_DEFAULT_REGION="us-east-1"
-```
-
-⚠️ **Note:** Options A & B persist across terminal sessions. Option C requires re-entering each session.
-
-## Usage
-
-### Jupyter Notebook Setup
-
-If working in Jupyter notebooks, you have several options for AWS credentials:
-
-**Option 1: AWS CLI (recommended - one-time setup)**
-```bash
-# In terminal, before starting Jupyter:
-aws configure  # Enter credentials once
-jupyter notebook  # All notebooks work automatically
-```
-
-**Option 2: Set credentials at top of notebook**
-```python
-import os
-
-# Set before importing immigration_corpus
-os.environ['AWS_ACCESS_KEY_ID'] = 'your-key-here'
-os.environ['AWS_SECRET_ACCESS_KEY'] = 'your-secret-here'
-os.environ['AWS_DEFAULT_REGION'] = 'us-east-1'
-
-from immigration_corpus import load_data
-df = load_data(files=[0, 1, 2])
-```
-⚠️ **Warning:** Don't commit notebooks with credentials! Add to .gitignore.
-
-**Option 3: Load from external file (more secure)**
-```python
-# Create aws_config.py (add to .gitignore):
-# AWS_ACCESS_KEY_ID = 'your-key'
-# AWS_SECRET_ACCESS_KEY = 'your-secret'
-
-import os
-from aws_config import AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
-
-os.environ['AWS_ACCESS_KEY_ID'] = AWS_ACCESS_KEY_ID
-os.environ['AWS_SECRET_ACCESS_KEY'] = AWS_SECRET_ACCESS_KEY
-
-from immigration_corpus import load_data
-df = load_data(files=[0, 1, 2])
-```
-
-**Option 4: Prompt for credentials (most secure)**
 ```python
 import os
 from getpass import getpass
 
-os.environ['AWS_ACCESS_KEY_ID'] = getpass('AWS Access Key: ')
-os.environ['AWS_SECRET_ACCESS_KEY'] = getpass('AWS Secret: ')
-
-from immigration_corpus import load_data
-df = load_data(files=[0, 1, 2])
+for name in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"):
+    os.environ[name] = getpass(name + ": ")
 ```
 
-### Basic Example
+Never commit the values, put them in a notebook cell as text, or share them.
+
+## 4. Load data
 
 ```python
-from immigration_corpus import load_data, search_term, get_term_counts
+from immigration_corpus import load_sample, load_data, query
 
-# Load first 3 files (~19K articles)
-df = load_data(files=[0, 1, 2])
+sample = load_sample(n=1000)     # quick test, about 1,000 random articles
 
-# Search for a term
-results = search_term(df, 'illegal alien')
-print(f"Found {len(results):,} articles")
+df = load_data(sources=["breitbart.com", "foxnews.com"], years=[2019, 2020])
 
-# Compare terms
-counts = get_term_counts(df, ['illegal alien', 'undocumented immigrant'])
-for term, stats in counts.items():
-    print(f"{term}: {stats['count']:,} ({stats['percentage']:.2f}%)")
+query("""
+    SELECT source, year(gdelt_date) AS year, count(*) AS n
+    FROM articles
+    GROUP BY ALL ORDER BY source, year
+""")
 ```
 
-### Working with Your Own Analysis
+Filter before loading. The full corpus takes several GB of memory. `query()` runs
+in DuckDB and only downloads the columns it uses. Counting articles is fast, but a
+query that reads `text`, such as `WHERE text ILIKE '%illegal alien%'`, downloads
+the text of every article it scans. Narrow it by `source` or `gdelt_date` first.
 
-```python
-import pandas as pd
-from immigration_corpus import load_data, filter_by_date, filter_by_source
+See the [README](../README.md) for the columns and all functions.
 
-# Load data
-df = load_data(files=range(10))  # First 10 files
+## Dates
 
-# Filter to your needs
-df_2023 = filter_by_date(df, start_date='2023-01-01', end_date='2023-12-31')
-conservative_sources = filter_by_source(df, ['breitbart.com', 'foxnews.com'])
+- `gdelt_date` is when GDELT crawled the article. It is always set. Use it for
+  year filters.
+- `page_pub_ts` is GDELT's publish time. It is missing for about half of the
+  articles.
 
-# Your analysis
+## Getting help
 
-# Save results
-df_2023.to_csv('my_analysis.csv', index=False)
-```
-
-## Available Functions
-
-```python
-from immigration_corpus import (
-    load_data,           # Load articles with caching
-    search_term,         # Search for specific terms
-    get_term_counts,     # Count term occurrences
-    filter_by_date,      # Filter by publication date
-    filter_by_source,    # Filter by news source
-    get_stats,           # Get dataset statistics
-    export_to_json,      # Export filtered results
-    load_sample,         # Quick testing with sample data
-    clear_cache,         # Free up memory
-)
-```
-
-See the [README](https://github.com/kevinbarcenasmtz/immigration-discourse-dataset) for full documentation.
-
-## Dataset Schema
-
-Each article has:
-- `source`: News outlet (e.g., "cnn.com")
-- `url`: Article URL
-- `title`: Headline
-- `text`: Full article text
-- `authors`: List of authors
-- `publish_date`: ISO format timestamp
-
-## Updating
-
-When owner adds new annotations:
-
-```bash
-pip install --upgrade git+https://github.com/kevinbarcenasmtz/immigration-discourse-dataset.git
-```
-
-## Tips
-
-1. **Start small**: Use `load_sample(n=1000)` or `load_data(files=[0])` for testing
-2. **Cache is automatic**: Files are cached in memory - reloading is instant
-3. **Memory management**: Use `clear_cache()` if you run out of memory
-4. **Export for sharing**: Use `export_to_json()` to share filtered datasets with team
-
-## Getting Help
-
-- **Documentation**: https://github.com/kevinbarcenasmtz/immigration-discourse-dataset
-- **Issues**: Contact owner or open GitHub issue
-- **AWS Access**: Contact owner for credentials
+Open an issue on GitHub.

@@ -16,9 +16,10 @@ __pycache__/
 .ipynb_checkpoints/
 *.ipynb_checkpoints/
 
-# Data files (don't commit to git they're in S3)
+# Data files (the corpus is in R2, never commit it)
 *.jsonl
 *.jsonl.gz
+*.parquet
 data/
 output/
 
@@ -29,11 +30,12 @@ data_statement.md
 # Claude Code per-developer settings
 .claude/
 
-# AWS credentials - NEVER COMMIT THESE!
+# Credentials, never commit these
+.env
 .aws/
 credentials.csv
 *.pem
-aws_config.py  # <- Team members' credential files
+aws_config.py
 
 # OS
 .DS_Store

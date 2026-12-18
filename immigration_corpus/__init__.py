@@ -1,316 +1,217 @@
+"""Load the immigration news corpus from Cloudflare R2.
+
+The corpus is 642,130 articles in Parquet files on R2, queried with DuckDB. DuckDB
+downloads only the columns and rows a query needs, so filter by source or year
+when you can, and leave out the `html` column unless you need it.
+
+Each person needs their own read-only R2 API token. Ask Kevin for one, then set
+these environment variables:
+
+    R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
 """
-Immigration Discourse Dataset - Data Access Library
+from __future__ import annotations
 
-Simple, focused library for accessing ~126K immigration news articles from S3.
-Includes in-memory caching for performance.
-
-Requirements:
-- AWS credentials in environment variables (use setup_aws.sh)
-- Required packages: pandas, boto3, s3fs
-"""
-
-import pandas as pd
-from typing import List, Optional, Dict
 import os
-import sys
+import random
 
-# S3 Configuration
-BUCKET = 'immigration-discourse-dataset'
-PREFIX = 'data/'
+import duckdb
+import pandas as pd
 
-# In-memory cache
-# NOTE: No size limit currently - if memory becomes an issue, 
-# consider adding max_cache_size parameter and LRU eviction
-_CACHE = {}
+BUCKET = os.environ.get("R2_BUCKET", "immigration-discourse-corpus")
+ARTICLES = f"r2://{BUCKET}/scrape/articles/*.parquet"
+V1_PREFIX = f"r2://{BUCKET}/v1"
+
+# Every column except `html`, which is most of the data.
+DEFAULT_COLUMNS = [
+    "url", "source", "outlet_group", "gdelt_date", "page_pub_ts", "selected_by",
+    "page_kind", "fetch_method", "snapshot_ts", "title", "author", "extracted_date",
+    "description", "text", "text_chars", "gdelt_page_title", "title_similarity",
+]
+
+# Columns of the old v1 corpus (JSON lines, used by the *SEM 2026 paper).
+V1_COLUMNS = {
+    "source": "VARCHAR", "url": "VARCHAR", "title": "VARCHAR", "header": "VARCHAR",
+    "text": "VARCHAR", "authors": "VARCHAR[]", "publish_date": "VARCHAR",
+}
+
+_con = None
+
+
+def connect() -> duckdb.DuckDBPyConnection:
+    """DuckDB connection with R2 credentials and an `articles` view of the corpus."""
+    global _con
+    if _con is not None:
+        return _con
+    names = ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")
+    missing = [n for n in names if not os.environ.get(n)]
+    if missing:
+        raise RuntimeError(
+            f"Missing {', '.join(missing)}. Ask Kevin for a read-only R2 token and "
+            "set the variables as shown in the README."
+        )
+    account, key_id, secret = (os.environ[n].replace("'", "''") for n in names)
+    con = duckdb.connect()
+    # Dates and years in UTC, the same on every machine (gdelt_date is a TIMESTAMPTZ).
+    con.execute("SET TimeZone = 'UTC'")
+    con.execute(
+        f"CREATE SECRET r2 (TYPE r2, KEY_ID '{key_id}', SECRET '{secret}', "
+        f"ACCOUNT_ID '{account}')"
+    )
+    con.execute(f"CREATE VIEW articles AS SELECT * FROM read_parquet('{ARTICLES}')")
+    _con = con
+    return con
+
+
+def query(sql: str, params=None) -> pd.DataFrame:
+    """Run SQL against the `articles` view and return a DataFrame.
+
+    Example:
+        >>> query("SELECT source, count(*) AS n FROM articles GROUP BY source")
+    """
+    return connect().execute(sql, params or []).df()
 
 
 def load_data(
-    files: Optional[List[int]] = None,
-    use_cache: bool = True,
-    force_reload: bool = False
+    sources: list[str] | None = None,
+    years: list[int] | None = None,
+    selected_by: str | None = None,
+    columns: list[str] | None = None,
+    limit: int | None = None,
 ) -> pd.DataFrame:
-    """
-    Load immigration discourse data from S3
-    
+    """Load articles, optionally filtered.
+
     Args:
-        files: List of file indices (0-99). If None, loads all 100 files.
-        use_cache: Use in-memory cache to avoid re-downloading (default: True)
-        force_reload: Force reload even if cached (default: False)
-    
-    Returns:
-        DataFrame with columns: source, url, title, header, text, authors, publish_date
-    
+        sources: outlet domains, e.g. ["foxnews.com", "cnn.com"]
+        years: years of GDELT's crawl date (`gdelt_date`), e.g. [2018, 2019]
+        selected_by: "core" (core immigration theme) or "keyword" (headline keyword)
+        columns: columns to return; defaults to every column except `html`
+        limit: return at most this many rows
+
+    With no filters this loads all 642,130 articles, which needs several GB of memory.
+
     Example:
-        >>> df = load_data(files=[0, 1, 2])
-        >>> print(f"Loaded {len(df):,} articles")
+        >>> df = load_data(sources=["foxnews.com"], years=[2018])
     """
-    if files is None:
-        files = range(100) # type: ignore
-    
-    dfs = []
-    for i in files: # type: ignore
-        cache_key = f'articles_{i:03d}'
-        
-        # Check cache
-        if use_cache and not force_reload and cache_key in _CACHE:
-            dfs.append(_CACHE[cache_key])
-            print(f"Cached articles_{i:03d}.jsonl ({len(_CACHE[cache_key]):,} articles)")
-            continue
-        
-        # Load from S3
-        try:
-            df = pd.read_json(
-                f's3://{BUCKET}/{PREFIX}articles_{i:03d}.jsonl',
-                lines=True,
-                storage_options={'anon': False}
-            )
-            
-            # Cache it
-            if use_cache:
-                _CACHE[cache_key] = df
-            
-            dfs.append(df)
-            print(f"Loaded articles_{i:03d}.jsonl ({len(df):,} articles)")
-            
-        except Exception as e:
-            error_msg = str(e)
-            
-            # Check if it's a credentials error
-            if 'credentials' in error_msg.lower() or 'access' in error_msg.lower():
-                print(f"\nAWS Credentials Error!")
-                print("\nPlease configure AWS credentials using one of these methods:")
-                print("\n1. AWS CLI (recommended):")
-                print("   pip install awscli")
-                print("   aws configure")
-                print("\n2. Environment variables:")
-                print("   export AWS_ACCESS_KEY_ID='...'")
-                print("   export AWS_SECRET_ACCESS_KEY='...'")
-                print("\n3. Credentials file (~/.aws/credentials)")
-                print("\nSee TEAM_GUIDE.md for details.")
-                print(f"\nOriginal error: {e}\n")
-                sys.exit(1)
-            
-            print(f"Failed to load articles_{i:03d}.jsonl: {e}")
-    
-    result = pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame()
-    
-    if len(result) > 0:
-        print(f"\nTotal: {len(result):,} articles")
-    
-    return result
+    where, params = [], {}
+    if sources:
+        where.append("list_contains($sources, source)")
+        params["sources"] = list(sources)
+    if years:
+        where.append("list_contains($years, year(gdelt_date))")
+        params["years"] = [int(y) for y in years]
+    if selected_by:
+        where.append("selected_by = $selected_by")
+        params["selected_by"] = selected_by
+    cols = ", ".join(f'"{c}"' for c in (columns or DEFAULT_COLUMNS))
+    sql = f"SELECT {cols} FROM articles"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    if limit:
+        sql += f" LIMIT {int(limit)}"
+    return query(sql, params)
 
 
-def search_term(
-    df: pd.DataFrame,
-    term: str,
-    case_sensitive: bool = False
-) -> pd.DataFrame:
+def load_sample(n: int = 1000, seed: int = 42) -> pd.DataFrame:
+    """Random sample of about n articles, for quick tests.
+
+    The scraper worked through the queue in random order and wrote 500 articles
+    per Parquet part, so this reads a few randomly chosen parts instead of
+    scanning the whole corpus.
     """
-    Search for articles containing a term
-    
+    con = connect()
+    parts = [row[0] for row in con.execute(f"SELECT file FROM glob('{ARTICLES}') ORDER BY file").fetchall()]
+    picked = random.Random(seed).sample(parts, min(len(parts), n // 500 + 1))
+    cols = ", ".join(f'"{c}"' for c in DEFAULT_COLUMNS)
+    return con.execute(
+        f"SELECT {cols} FROM read_parquet({_sql_list(picked)}) "
+        f"USING SAMPLE reservoir({int(n)} ROWS) REPEATABLE ({int(seed)})"
+    ).df()
+
+
+def load_v1(files=None) -> pd.DataFrame:
+    """Load the old v1 corpus that the *SEM 2026 paper used.
+
+    v1 is 100 JSON lines files (articles_000 to articles_099) archived in R2. It
+    contains block pages saved as articles, so use it only to reproduce old results.
+
     Args:
-        df: DataFrame to search
-        term: Search term (supports regex)
-        case_sensitive: Case-sensitive search (default: False)
-    
-    Returns:
-        Filtered DataFrame
-    
-    Example:
-        >>> results = search_term(df, 'illegal alien')
-        >>> print(f"Found {len(results):,} articles")
+        files: file indices 0-99; defaults to all 100
     """
-    mask = df['text'].fillna('').str.contains(
-        term,
-        case=case_sensitive,
-        regex=True,
-        na=False
-    )
+    files = range(100) if files is None else files
+    paths = [f"{V1_PREFIX}/articles_{int(i):03d}.jsonl" for i in files]
+    columns = "{" + ", ".join(f"'{k}': '{v}'" for k, v in V1_COLUMNS.items()) + "}"
+    return connect().execute(
+        f"SELECT * FROM read_json({_sql_list(paths)}, format = 'newline_delimited', "
+        f"columns = {columns})"
+    ).df()
+
+
+def _sql_list(paths: list[str]) -> str:
+    """SQL list literal of file paths."""
+    return "[" + ", ".join("'" + p.replace("'", "''") + "'" for p in paths) + "]"
+
+
+def search_term(df: pd.DataFrame, term: str, case_sensitive: bool = False) -> pd.DataFrame:
+    """Rows whose `text` matches `term` (a regular expression)."""
+    mask = df["text"].fillna("").str.contains(term, case=case_sensitive, regex=True)
     return df[mask]
 
 
-def get_term_counts(df: pd.DataFrame, terms: List[str]) -> Dict[str, Dict]:
-    """
-    Count occurrences of multiple terms
-    
-    Args:
-        df: DataFrame to analyze
-        terms: List of search terms
-    
-    Returns:
-        Dictionary with counts and percentages for each term
-    
-    Example:
-        >>> counts = get_term_counts(df, ['illegal alien', 'undocumented immigrant'])
-        >>> for term, stats in counts.items():
-        >>>     print(f"{term}: {stats['count']:,} ({stats['percentage']:.2f}%)")
-    """
+def get_term_counts(df: pd.DataFrame, terms: list[str]) -> dict[str, dict]:
+    """For each term, the number and percentage of rows whose `text` contains it."""
+    text = df["text"].fillna("").str.lower()
     results = {}
     for term in terms:
-        mask = df['text'].fillna('').str.lower().str.contains(
-            term.lower(),
-            na=False
-        )
-        results[term] = {
-            'count': mask.sum(),
-            'percentage': (mask.sum() / len(df)) * 100 if len(df) > 0 else 0
-        }
+        count = int(text.str.contains(term.lower(), regex=False).sum())
+        results[term] = {"count": count, "percentage": 100 * count / len(df) if len(df) else 0}
     return results
 
 
-def load_sample(n: int = 1000, random_state: int = 42) -> pd.DataFrame:
-    """
-    Load random sample from first file (for testing)
-    
-    Args:
-        n: Number of articles to sample (default: 1000)
-        random_state: Random seed for reproducibility
-    
-    Returns:
-        DataFrame with n random articles
-    
-    Example:
-        >>> sample = load_sample(n=500)
-    """
-    df = load_data(files=[0])
-    return df.sample(n=min(n, len(df)), random_state=random_state)
+def filter_by_source(df: pd.DataFrame, sources: list[str]) -> pd.DataFrame:
+    """Rows from the given outlet domains."""
+    return df[df["source"].isin(sources)]
 
 
 def filter_by_date(
     df: pd.DataFrame,
-    start_date: Optional[str] = None,
-    end_date: Optional[str] = None
+    start_date: str | None = None,
+    end_date: str | None = None,
+    column: str = "gdelt_date",
 ) -> pd.DataFrame:
+    """Rows with `column` between start_date and end_date (ISO dates, inclusive).
+
+    `gdelt_date` is GDELT's crawl time and is always set. `page_pub_ts` is GDELT's
+    publish time and is missing for about half of the articles.
     """
-    Filter articles by publication date
-    
-    Args:
-        df: DataFrame to filter
-        start_date: Start date in ISO format (e.g., '2023-01-15')
-        end_date: End date in ISO format (e.g., '2023-12-31')
-    
-    Returns:
-        Filtered DataFrame
-    
-    Example:
-        >>> filtered = filter_by_date(df, start_date='2023-01-01', end_date='2023-12-31')
-    """
-    # Work on a copy to avoid modifying original
-    result = df.copy()
-    
-    # Convert publish_date to datetime (handles str, object, and datetime types)
-    result['publish_date'] = pd.to_datetime(result['publish_date'], errors='coerce')
-    
-    # Filter by dates
+    dates = pd.to_datetime(df[column], errors="coerce", utc=True)
+    mask = pd.Series(True, index=df.index)
     if start_date:
-        start_dt = pd.to_datetime(start_date)
-        result = result[result['publish_date'] >= start_dt]
-    
+        mask &= dates >= pd.Timestamp(start_date, tz="UTC")
     if end_date:
-        end_dt = pd.to_datetime(end_date)
-        result = result[result['publish_date'] <= end_dt]
-    
-    return result
+        mask &= dates < pd.Timestamp(end_date, tz="UTC") + pd.Timedelta(days=1)
+    return df[mask]
 
 
-def filter_by_source(df: pd.DataFrame, sources: List[str]) -> pd.DataFrame:
-    """
-    Filter articles by news source
-    
-    Args:
-        df: DataFrame to filter
-        sources: List of source names (e.g., ['cnn.com', 'foxnews.com'])
-    
-    Returns:
-        Filtered DataFrame
-    
-    Example:
-        >>> filtered = filter_by_source(df, ['breitbart.com', 'huffpost.com'])
-    """
-    return df[df['source'].isin(sources)]
-
-
-def get_stats(df: pd.DataFrame) -> Dict:
-    """
-    Get dataset statistics
-    
-    Args:
-        df: DataFrame to analyze
-    
-    Returns:
-        Dictionary with statistics
-    
-    Example:
-        >>> stats = get_stats(df)
-        >>> print(f"Date range: {stats['date_range']}")
-        >>> print(f"Top sources: {stats['top_sources']}")
-    """
-    # Convert dates to datetime (always, to handle str/object/datetime types)
-    dates = pd.to_datetime(df['publish_date'], errors='coerce')
-    
-    stats = {
-        'total_articles': len(df),
-        'unique_sources': df['source'].nunique(),
-        'date_range': (
-            dates.min().strftime('%Y-%m-%d') if not dates.isna().all() else None,
-            dates.max().strftime('%Y-%m-%d') if not dates.isna().all() else None
+def get_stats(df: pd.DataFrame, date_column: str = "gdelt_date") -> dict:
+    """Row count, outlet count, date range, top 10 outlets and mean text length."""
+    dates = pd.to_datetime(df[date_column], errors="coerce", utc=True)
+    has_dates = dates.notna().any()
+    return {
+        "total_articles": len(df),
+        "unique_sources": df["source"].nunique(),
+        "date_range": (
+            dates.min().strftime("%Y-%m-%d") if has_dates else None,
+            dates.max().strftime("%Y-%m-%d") if has_dates else None,
         ),
-        'top_sources': df['source'].value_counts().head(10).to_dict(),
-        'articles_with_dates': (~dates.isna()).sum(),
-        'avg_text_length': df['text'].fillna('').str.len().mean()
+        "top_sources": df["source"].value_counts().head(10).to_dict(),
+        "avg_text_length": df["text"].fillna("").str.len().mean(),
     }
-    
-    return stats
 
 
-def export_to_json(
-    df: pd.DataFrame,
-    filename: str,
-    format: str = 'jsonl'
-):
-    """
-    Export DataFrame to JSON file
-    
-    Args:
-        df: DataFrame to export
-        filename: Output filename
-        format: 'jsonl' (default) or 'json'
-    
-    Example:
-        >>> results = search_term(df, 'illegal alien')
-        >>> export_to_json(results, 'illegal_alien_articles.jsonl')
-    """
-    if format == 'jsonl':
-        df.to_json(filename, orient='records', lines=True)
-        print(f"Exported {len(df):,} articles to {filename}")
-    elif format == 'json':
-        df.to_json(filename, orient='records', indent=2)
-        print(f"Exported {len(df):,} articles to {filename}")
-    else:
+def export_to_json(df: pd.DataFrame, filename: str, format: str = "jsonl") -> None:
+    """Write df to a JSON lines (`jsonl`) or JSON array (`json`) file."""
+    if format not in ("jsonl", "json"):
         raise ValueError("format must be 'jsonl' or 'json'")
-
-
-def clear_cache():
-    """
-    Clear the in-memory cache
-    
-    Use this if you need to free up memory or force reload all files.
-    
-    Example:
-        >>> clear_cache()
-        >>> df = load_data(files=[0, 1, 2])  # Will reload from S3
-    """
-    global _CACHE
-    cache_size = len(_CACHE)
-    _CACHE.clear()
-    print(f"Cleared cache ({cache_size} files)")
-
-
-if __name__ == '__main__':
-    # Quick test
-    print("Testing immigration_corpus.py...\n")
-    df = load_sample(n=100)
-    print(f"\nLoaded {len(df)} sample articles")
-    
-    stats = get_stats(df)
-    print(f"\nStats: {stats['total_articles']} articles from {stats['unique_sources']} sources")
+    df.to_json(filename, orient="records", lines=format == "jsonl",
+               indent=None if format == "jsonl" else 2, date_format="iso")
+    print(f"Exported {len(df):,} articles to {filename}")
